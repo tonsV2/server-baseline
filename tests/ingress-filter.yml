@@ -1,0 +1,10 @@
+# Applies the k3s role's interface filter to the host tests/ingress-filter.sh starts.
+- name: Filter new connections from outside
+  hosts: all
+  become: true
+
+  tasks:
+    - name: Apply the interface filter
+      ansible.builtin.include_role:
+        name: sre.server.k3s
+        tasks_from: ingress_filter

@@ -30,6 +30,12 @@ k3s_traefik_client_ca: ""
 # hostPath pods are refused. Audit and warn report what restricted would refuse.
 k3s_pod_security_level: baseline
 
-# The interface the internet reaches the host on. New connections arriving on it are dropped unless
-# they are for a port in firewall_allowed_ports or firewall_allowed_udp_ports.
-k3s_public_interface: "{{ ansible_facts['default_ipv4']['interface'] }}"
+# The interfaces new connections are filtered on, and what each lets in: those for a port in its
+# tcp_ports or udp_ports, everything else is dropped. Exactly one is public, the one the internet
+# reaches the host on, which also lets in ICMP and DHCP replies. Setting this replaces the whole
+# list, so keep the public interface in it. An interface need not exist yet.
+k3s_filtered_interfaces:
+  - name: "{{ ansible_facts['default_ipv4']['interface'] }}"
+    public: true
+    tcp_ports: "{{ firewall_allowed_ports | default([]) }}"
+    udp_ports: "{{ firewall_allowed_udp_ports | default([]) }}"

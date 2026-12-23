@@ -1,4 +1,4 @@
-# The public interface filter is applied once per address family.
+# The interface filter is applied once per address family.
 k3s_ip_families:
   - version: ipv4
     command: iptables
@@ -6,3 +6,8 @@ k3s_ip_families:
   - version: ipv6
     command: ip6tables
     file: rules.v6
+
+# The interface and port this play's own ssh connection arrives on. The interface is empty when the
+# connection is not ssh or its address is on no interface.
+k3s_ssh_interface: "{{ k3s_ssh_path.stdout_lines[0] | default('') }}"
+k3s_ssh_port: "{{ k3s_ssh_path.stdout_lines[1] | default(ansible_port | default(22)) | int }}"

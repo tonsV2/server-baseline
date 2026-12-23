@@ -120,7 +120,7 @@ Every variable has a default. Override in `group_vars/all.yml`.
 | `k3s_traefik_trusted_ips` | `[ ]` | k3s | Addresses whose `X-Forwarded-*` headers traefik keeps, such as a proxy in front |
 | `k3s_traefik_client_ca` | `""` | k3s | PEM CA every TLS client certificate must be signed by; unset, none is asked for |
 | `k3s_pod_security_level` | `baseline` | k3s | Pod Security Admission level enforced outside `kube-system` |
-| `k3s_public_interface` | default route's interface | k3s | New connections arriving here are dropped unless their port is in the firewall's lists |
+| `k3s_filtered_interfaces` | the default route's interface, with the firewall's lists | k3s | Interfaces on which new connections are dropped unless their port is listed for the interface, see [below](#filtered-interfaces) |
 
 Operators are deliberately **not** added to the root equivalent `docker` group. Give them a scoped
 `sudo` rule for the command they need instead.
@@ -177,11 +177,10 @@ What it does about the baseline, which was written for Docker alone:
 - **k3s gets around `DOCKER-USER`.** Its network policy controller accepts forwarded traffic ahead
   of Docker's jump, so a hostPort or NodePort would be public whatever `firewall_allowed_ports`
   says, and `INPUT` is open anyway (dhis2-sre/server-baseline#17). The role filters new connections
-  on `k3s_public_interface` in `mangle PREROUTING`, for IPv4 and IPv6, before any port is rewritten:
-  only connections to the host's own addresses on the listed ports pass, so the firewall's port
+  on `k3s_filtered_interfaces` in `mangle PREROUTING`, for IPv4 and IPv6, before any port is
+  rewritten: only connections to the host's own addresses on the listed ports pass, so the port
   lists decide what reaches host services, containers and pods alike, and a neighbour on the same
-  link cannot route into the pod or Service ranges. It refuses to run when the SSH port it connects
-  over is not in `firewall_allowed_ports`.
+  link cannot route into the pod or Service ranges.
 - **`DOCKER-USER` drops pod traffic** when Docker's jump comes first, as it does after Docker
   restarts. The role returns traffic from and to the pod range to the rest of `FORWARD`, where
   network policy still applies.
@@ -194,11 +193,49 @@ What it does about the baseline, which was written for Docker alone:
   `k3s_pod_security_level`. Charts that need a hostPort, host namespaces or hostPath go in
   `kube-system`, which is exempt.
 
+### Filtered interfaces
+
+The default filters the public interface only. To let a VPN's devices in to ssh and nothing else, list
+both; the list replaces the default, so it needs the public interface too:
+
+```yaml
+k3s_filtered_interfaces:
+  - name: "{{ ansible_facts['default_ipv4']['interface'] }}"
+    public: true
+    tcp_ports: "{{ firewall_allowed_ports }}"
+    udp_ports: "{{ firewall_allowed_udp_ports }}"
+  - name: tailscale0
+    tcp_ports: [ 22 ]
+```
+
+Exactly one interface is `public`. Only that one lets in ICMP and DHCP replies; the others let in IPv6
+neighbour discovery and no ping. An interface need not exist: its rules wait for it by name. Ports
+Docker publishes also have to be in the firewall's lists, whichever interface they are reached on.
+A subnet router or exit node cannot be filtered this way, since what it forwards is not for the host.
+
+`k3s-ingress-filter.service` applies the filter at boot, after `netfilter-persistent` and before the
+network is up. If the rules in `/etc/iptables/public-ingress.rules.*` cannot be applied, it lets in ssh
+on the interfaces that list its port and nothing else, the unit is failed, and k3s does not start.
+
+The role refuses to run when the port this play is connected to is not listed for the interface it is
+connected through, or for every interface when it cannot tell. If ssh is lost all the same, sign in on
+the provider's console, open the filter and correct the list before the next run:
+
+```bash
+sudo systemctl disable k3s-ingress-filter.service   # or the next boot closes it again
+sudo iptables --table mangle --flush PREROUTING     # and ip6tables
+sudo netfilter-persistent save
+```
+
+This opens every port until the role runs again, or until k3s is restarted, which applies the filter
+as well.
+
 ## Development
 
 `tests/run.sh` builds the collection, installs it into a temporary directory, syntax-checks the
-playbooks against the installed copy, and runs the one behaviour test there is, for how `harden`
-writes `daemon.json`. See [tests/README.md](tests/README.md) for what that does and does not prove. Lint with the same hooks CI runs:
+playbooks against the installed copy, and runs the behaviour tests: how `harden` writes `daemon.json`,
+and the k3s role's interface filter in a container. See [tests/README.md](tests/README.md) for what
+that does and does not prove. Lint with the same hooks CI runs:
 
 ```bash
 pre-commit run --all-files
@@ -211,5 +248,5 @@ pre-commit run --all-files
 - `var-naming[no-role-prefix]` is skipped in `.ansible-lint`. `docker_user`, `deploy_dir` and
   `allowed_ssh_users` are the interface consumers configure, so they keep their names; variables
   registered inside the roles do carry a role prefix.
-- Nothing applies the roles to a real host in CI. Apart from the `daemon.json` test, `tests/run.sh`
-  stops at a syntax check, so verifying a change against a clean Ubuntu 24.04 VM is still manual.
+- Nothing applies the roles to a real host in CI. Apart from the `daemon.json` and interface filter
+  tests, `tests/run.sh` stops at a syntax check, so verifying a change against a clean Ubuntu 24.04 VM is still manual.

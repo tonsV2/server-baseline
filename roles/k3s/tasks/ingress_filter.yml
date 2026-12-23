@@ -1,0 +1,106 @@
+- name: Assert the filtered interfaces are complete
+  ansible.builtin.assert:
+    that:
+      - k3s_filtered_interfaces | selectattr('public', 'defined') | selectattr('public') | length == 1
+      - k3s_filtered_interfaces | map(attribute='name') | unique | length == k3s_filtered_interfaces | length
+      - k3s_filtered_interfaces | map(attribute='name') | reject('match', '^[A-Za-z0-9_.-]{1,15}$') | length == 0
+    fail_msg: k3s_filtered_interfaces needs exactly one public interface, and every interface once, by its name.
+    quiet: true
+
+# As the connecting user, since sudo drops SSH_CONNECTION.
+- name: Find the interface this play connects through
+  ansible.builtin.shell: |
+    set -euo pipefail
+    read -r _ _ address port <<< "${SSH_CONNECTION:-}"
+    [ -n "$address" ] || exit 0
+    ip -oneline address show to "${address%%%*}" | sed --quiet --regexp-extended '1s/^[0-9]+: ([^ @]+).*/\1/p' | grep .
+    echo "$port"
+  args:
+    executable: /bin/bash
+  become: false
+  register: k3s_ssh_path
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Assert the SSH port stays open
+  ansible.builtin.assert:
+    that: k3s_ssh_port | int in item.tcp_ports | default([]) | map('int')
+    fail_msg: >-
+      The filter on {{ item.name }} drops every port not in its tcp_ports, and port {{ k3s_ssh_port }},
+      which this play connects over, is not in it.
+    quiet: true
+  loop: "{{ k3s_filtered_interfaces }}"
+  when: k3s_ssh_interface in ['', item.name]
+
+- name: Write the interface filter
+  ansible.builtin.template:
+    src: public-ingress.rules.j2
+    dest: "/etc/iptables/public-ingress.{{ item.file }}"
+    mode: '0600'
+    validate: "{{ item.command }}-restore --test --noflush %s"
+  loop: "{{ k3s_ip_families }}"
+
+- name: Install the script that applies the interface filter
+  ansible.builtin.template:
+    src: k3s-ingress-filter.j2
+    dest: /usr/local/sbin/k3s-ingress-filter
+    mode: '0755'
+    validate: bash -n %s
+
+# Whether that changed anything is read off the filter itself, so a chain or jump lost or edited by
+# hand is put back even when the files are unchanged.
+- name: Apply the interface filter
+  ansible.builtin.command: /usr/local/sbin/k3s-ingress-filter
+  register: k3s_ingress_filter
+  changed_when: "'changed' in k3s_ingress_filter.stdout | default('')"
+  notify: Save iptables rules
+
+# The first rules of PREROUTING have to be the jumps, and every chain the one in the file.
+- name: Assert the interface filter is in place
+  ansible.builtin.shell: |
+    set -euo pipefail
+    diff - <({{ item.command }} --wait 10 --table mangle --list-rules PREROUTING | sed --quiet '2,{{ k3s_filtered_interfaces | length + 1 }}p') <<'JUMPS'
+    {% for interface in k3s_filtered_interfaces %}
+    -A PREROUTING -i {{ interface.name }} -j {{ 'PUBLIC-INGRESS' if interface.public | default(false) else 'INGRESS-' ~ interface.name }}
+    {% endfor %}
+    JUMPS
+    {% for interface in k3s_filtered_interfaces %}
+    {% set chain = 'PUBLIC-INGRESS' if interface.public | default(false) else 'INGRESS-' ~ interface.name %}
+    diff <(grep '^-A {{ chain }} ' /etc/iptables/public-ingress.{{ item.file }}) \
+      <({{ item.command }} --wait 10 --table mangle --list-rules {{ chain }} | sed 1d)
+    {% endfor %}
+  args:
+    executable: /bin/bash
+  loop: "{{ k3s_ip_families }}"
+  changed_when: false
+
+- name: Install the unit that applies the interface filter at boot
+  ansible.builtin.copy:
+    src: k3s-ingress-filter.service
+    dest: /etc/systemd/system/k3s-ingress-filter.service
+    mode: '0644'
+  register: k3s_ingress_filter_unit
+
+- name: Apply the interface filter at every boot
+  ansible.builtin.systemd_service:
+    name: k3s-ingress-filter
+    state: started
+    enabled: true
+    daemon_reload: true
+  when: not (ansible_check_mode and k3s_ingress_filter_unit is changed)
+
+- name: Create the k3s drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/k3s.service.d
+    state: directory
+    mode: '0755'
+
+# Not a dependency on the unit, which would restart k3s along with it.
+- name: Keep k3s from starting without the interface filter
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/k3s.service.d/ingress-filter.conf
+    content: |
+      [Service]
+      ExecStartPre=/usr/local/sbin/k3s-ingress-filter
+    mode: '0644'

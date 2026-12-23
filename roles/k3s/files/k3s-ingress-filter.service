@@ -1,0 +1,20 @@
+[Unit]
+Description=Filter new connections from outside before the network is up
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+# After netfilter-persistent, which replaces the whole mangle table with the one it saved, and again
+# whenever that is restarted
+After=local-fs.target systemd-modules-load.service netfilter-persistent.service
+PartOf=netfilter-persistent.service
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/k3s-ingress-filter --boot
+# The network, and ssh with it, waits for this unit
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,35 @@
+{% macro chain_of(interface) %}{{ 'PUBLIC-INGRESS' if interface.public | default(false) else 'INGRESS-' ~ interface.name }}{% endmacro %}
+{% macro ingress_chains(family, ssh_only=false) %}
+*mangle
+{% for interface in k3s_filtered_interfaces %}
+{% set chain = chain_of(interface) %}
+:{{ chain }} - [0:0]
+-A {{ chain }} -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+{% if interface.public | default(false) and family == 'ipv4' %}
+-A {{ chain }} -p udp -m udp --sport 67 --dport 68 -j RETURN
+-A {{ chain }} -m addrtype ! --dst-type LOCAL -j DROP
+-A {{ chain }} -p icmp -j RETURN
+{% elif interface.public | default(false) %}
+-A {{ chain }} -p ipv6-icmp -j RETURN
+-A {{ chain }} -p udp -m udp --sport 547 --dport 546 -j RETURN
+-A {{ chain }} -m addrtype ! --dst-type LOCAL -j DROP
+{% else %}
+{% if family == 'ipv6' %}
+-A {{ chain }} -p ipv6-icmp -m icmp6 --icmpv6-type 135 -j RETURN
+-A {{ chain }} -p ipv6-icmp -m icmp6 --icmpv6-type 136 -j RETURN
+{% endif %}
+-A {{ chain }} -m addrtype ! --dst-type LOCAL -j DROP
+{% endif %}
+{% for port in interface.tcp_ports | default([]) if not ssh_only or port | int == k3s_ssh_port | int %}
+-A {{ chain }} -p tcp -m tcp --dport {{ port }} -j RETURN
+{% endfor %}
+{% for port in interface.udp_ports | default([]) if not ssh_only %}
+-A {{ chain }} -p udp -m udp --dport {{ port }} -j RETURN
+{% endfor %}
+-A {{ chain }} -j DROP
+{% endfor %}
+{% for interface in k3s_filtered_interfaces | reverse %}
+-I PREROUTING -i {{ interface.name }} -j {{ chain_of(interface) }}
+{% endfor %}
+COMMIT
+{% endmacro %}

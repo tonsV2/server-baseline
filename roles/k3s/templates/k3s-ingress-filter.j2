@@ -1,0 +1,72 @@
+{% from 'ingress-chains.j2' import ingress_chains with context %}
+#!/bin/bash
+# Applies /etc/iptables/public-ingress.rules.* and prints "changed" when that changed the filter. Each
+# address family is one commit, which either replaces the chains and their jumps or leaves both as
+# they were.
+#
+# With --boot, a family whose rules cannot be applied gets the ones below instead, which let in
+# nothing but ssh.
+#
+# Usage: k3s-ingress-filter [--boot]
+set -uo pipefail
+
+managed='(PUBLIC-INGRESS|INGRESS-[^ ]+)'
+
+ssh_only() {
+    case $1 in
+    iptables)
+        cat <<'RULES'
+{{ ingress_chains('ipv4', ssh_only=true) -}}
+RULES
+        ;;
+    ip6tables)
+        cat <<'RULES'
+{{ ingress_chains('ipv6', ssh_only=true) -}}
+RULES
+        ;;
+    esac
+}
+
+show() {
+    "$1" --wait 10 --table mangle --list-rules
+}
+
+apply() {
+    local command=$1 rules=$2 before after chain
+    # The jumps in place are deleted in the same commit, so rules without any would open the host
+    if ! grep --quiet '^-I PREROUTING ' <<< "$rules"; then
+        echo "$command: the rules hold no jump from PREROUTING" >&2
+        return 1
+    fi
+    before=$(show "$command") || return 1
+    {
+        echo '*mangle'
+        sed --quiet --regexp-extended "s/^-A (PREROUTING .*-j $managed)\$/-D \1/p" <<< "$before"
+        sed '0,/^\*mangle$/d' <<< "$rules"
+    } | "$command-restore" --wait 10 --noflush || return 1
+
+    while read -r chain; do
+        grep --quiet --fixed-strings --line-regexp ":$chain - [0:0]" <<< "$rules" && continue
+        "$command" --wait 10 --table mangle --flush "$chain"
+        "$command" --wait 10 --table mangle --delete-chain "$chain"
+    done < <(sed --quiet --regexp-extended "s/^-N $managed\$/\1/p" <<< "$before")
+
+    after=$(show "$command") || return 1
+    [ "$(grep --extended-regexp "PREROUTING|$managed" <<< "$before")" = \
+        "$(grep --extended-regexp "PREROUTING|$managed" <<< "$after")" ] || echo changed
+}
+
+exec 9> /run/k3s-ingress-filter.lock
+flock --wait 10 9 || exit 1
+
+status=0
+for family in {{ k3s_ip_families | map(attribute='command') | zip(k3s_ip_families | map(attribute='file')) | map('join', ':') | join(' ') }}; do
+    command=${family%%:*}
+    apply "$command" "$(cat "/etc/iptables/public-ingress.${family#*:}")" && continue
+    status=1
+    if [ "${1:-}" = --boot ]; then
+        echo "$command: letting in nothing but ssh" >&2
+        apply "$command" "$(ssh_only "$command")"
+    fi
+done
+exit "$status"

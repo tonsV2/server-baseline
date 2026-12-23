@@ -89,9 +89,9 @@
 # accepts every forwarded packet that no NetworkPolicy refuses, ahead of the jump to DOCKER-USER, so
 # a hostPort or NodePort would answer the internet whatever firewall_allowed_ports says. INPUT is
 # open as well (dhis2-sre/server-baseline#17), and the firewall role leaves IPv6 alone. So new
-# connections arriving on the public interface are filtered in mangle PREROUTING instead, for IPv4
-# and IPv6, after connection tracking and before any port is rewritten, where the firewall's port
-# lists decide what reaches host services, containers and pods alike.
+# connections arriving on the interfaces in k3s_filtered_interfaces are filtered in mangle PREROUTING
+# instead, for IPv4 and IPv6, after connection tracking and before any port is rewritten, where each
+# interface's port lists decide what reaches host services, containers and pods alike.
 
 # netfilter-persistent saves every rule, k3s's among them, and k3s's refer to ipsets and accounting
 # objects that do not exist yet at boot. The restore then refuses the whole table, the firewall
@@ -119,48 +119,8 @@
       ExecStartPre=/usr/local/sbin/k3s-strip-saved-rules
     mode: '0644'
 
-- name: Assert the SSH port stays open
-  ansible.builtin.assert:
-    that: (ansible_port | default(22)) | int in firewall_allowed_ports | default([]) | map('int')
-    fail_msg: >-
-      The public interface filter drops every port not in firewall_allowed_ports, and port
-      {{ ansible_port | default(22) }}, which this play connects over, is not in it.
-
-- name: Write the public interface filter
-  ansible.builtin.template:
-    src: public-ingress.rules.j2
-    dest: "/etc/iptables/public-ingress.{{ item.file }}"
-    mode: '0600'
-  loop: "{{ k3s_ip_families }}"
-
-# Restoring a file replaces the chain's rules in one commit. Whether that changed anything is read
-# off the chain itself, so a chain lost or edited by hand is put back even when the file is
-# unchanged.
-- name: Apply the public interface filter
-  ansible.builtin.shell: |
-    set -euo pipefail
-    before=$({{ item.command }} --table mangle --list-rules PUBLIC-INGRESS 2>/dev/null || true)
-    {{ item.command }}-restore --noflush < /etc/iptables/public-ingress.{{ item.file }}
-    after=$({{ item.command }} --table mangle --list-rules PUBLIC-INGRESS)
-    [ "$before" = "$after" ] || echo changed
-  args:
-    executable: /bin/bash
-  loop: "{{ k3s_ip_families }}"
-  register: k3s_public_ingress
-  changed_when: "'changed' in k3s_public_ingress.stdout"
-  notify: Save iptables rules
-
-- name: Send the public interface through the filter
-  ansible.builtin.iptables:
-    table: mangle
-    chain: PREROUTING
-    in_interface: "{{ k3s_public_interface }}"
-    jump: PUBLIC-INGRESS
-    action: insert
-    comment: Filter new connections from the internet
-    ip_version: "{{ item.version }}"
-  loop: "{{ k3s_ip_families }}"
-  notify: Save iptables rules
+- name: Filter new connections from outside
+  ansible.builtin.import_tasks: ingress_filter.yml
 
 # Docker sends every forwarded packet through DOCKER-USER, not only its own containers', and the
 # firewall role ends that chain with a drop. When Docker has put its jump ahead of k3s's, as it does

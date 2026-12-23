@@ -6,6 +6,24 @@ The collection follows [semantic versioning](https://semver.org). A breaking cha
 variables or to what it does to a host is a major version, so consumers pinning `v1.x` can take
 patches without rereading their group_vars.
 
+## 1.0.1-k3s.3
+
+### Changed
+
+- `k3s_filtered_interfaces` replaces `k3s_public_interface`: a list of interfaces, each with its own
+  TCP and UDP ports, so a VPN interface can let in less than the public one. The default filters the
+  public interface on the firewall's lists, as before. A deployment that set `k3s_public_interface`
+  moves it to the public entry's `name`.
+- The interface filter is one commit per address family, jumps included, and the role compares what
+  the kernel holds with what it wrote. The SSH port it insists on is the one the play is connected to,
+  on the interface it is connected through.
+
+### Added
+
+- `k3s-ingress-filter.service` applies the filter at boot before the network is up, whatever
+  `netfilter-persistent` restored. When its rules cannot be applied it lets in nothing but ssh, and k3s
+  does not start until they can.
+
 ## 1.0.1-k3s.2
 
 ### Added

@@ -1,24 +1,9 @@
-# New connections from the internet{{ ' over IPv6' if item.version == 'ipv6' else '' }}: to the host's own addresses, on the ports in
-# firewall_allowed_ports and firewall_allowed_udp_ports, plus ICMP and DHCP replies. Anything for
-# another address, such as the pod and Service ranges a neighbour on the same link could route to
-# the host, is dropped. Replies to connections the host opened are established and pass.
-*mangle
-:PUBLIC-INGRESS - [0:0]
--A PUBLIC-INGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-{% if item.version == 'ipv4' %}
--A PUBLIC-INGRESS -p udp --sport 67 --dport 68 -j RETURN
--A PUBLIC-INGRESS -m addrtype ! --dst-type LOCAL -j DROP
--A PUBLIC-INGRESS -p icmp -j RETURN
-{% else %}
--A PUBLIC-INGRESS -p ipv6-icmp -j RETURN
--A PUBLIC-INGRESS -p udp --sport 547 --dport 546 -j RETURN
--A PUBLIC-INGRESS -m addrtype ! --dst-type LOCAL -j DROP
-{% endif %}
-{% for port in firewall_allowed_ports | default([]) %}
--A PUBLIC-INGRESS -p tcp --dport {{ port }} -j RETURN
-{% endfor %}
-{% for port in firewall_allowed_udp_ports | default([]) %}
--A PUBLIC-INGRESS -p udp --dport {{ port }} -j RETURN
-{% endfor %}
--A PUBLIC-INGRESS -j DROP
-COMMIT
+{% from 'ingress-chains.j2' import ingress_chains with context %}
+# New connections{{ ' over IPv6' if item.version == 'ipv6' else '' }} arriving on the interfaces in k3s_filtered_interfaces: to the host's own
+# addresses, on the ports listed for the interface, plus ICMP and DHCP replies on the public one and
+# IPv6 neighbour discovery, which is to IPv6 what ARP is to IPv4, on the others.
+# Anything for another address, such as the pod and Service ranges a neighbour on the same link
+# could route to the host, is dropped. Replies to connections the host opened are established and
+# pass. Applied by k3s-ingress-filter, which first takes out the jumps already there. The rules are
+# written the way iptables --list-rules prints them, which the role compares them with.
+{{ ingress_chains(item.version) -}}
