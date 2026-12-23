@@ -102,17 +102,6 @@
     - k3s-ingress-filter-online
   register: k3s_ingress_filter_unit
 
-- name: Apply the interface filter at every boot
-  ansible.builtin.systemd_service:
-    name: "{{ item }}"
-    state: started
-    enabled: true
-    daemon_reload: true
-  loop:
-    - k3s-ingress-filter
-    - k3s-ingress-filter-online
-  when: not (ansible_check_mode and k3s_ingress_filter_unit is changed)
-
 - name: Create the k3s drop-in directory
   ansible.builtin.file:
     path: /etc/systemd/system/k3s.service.d
@@ -127,3 +116,15 @@
       [Service]
       ExecStartPre=/usr/local/sbin/k3s-ingress-filter
     mode: '0644'
+
+# Reloads systemd on every run, which also puts the drop-in in force without restarting k3s.
+- name: Apply the interface filter at every boot
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+    daemon_reload: true
+  loop:
+    - k3s-ingress-filter
+    - k3s-ingress-filter-online
+  when: not (ansible_check_mode and k3s_ingress_filter_unit is changed)

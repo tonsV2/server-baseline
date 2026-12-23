@@ -196,7 +196,12 @@ podman exec "$client" ssh -o StrictHostKeyChecking=no "operator-test@$(address t
     'sleep 25; echo survived' > "$log.session" 2> /dev/null &
 session=$!
 sleep 1
+k3s_pid=$(on_host systemctl show --property MainPID --value k3s)
 check "it applies over the tailnet" apply tailnet
+check "k3s's drop-in is in force" on_host bash -c '
+    systemctl show --property ExecStartPre k3s | grep --quiet k3s-ingress-filter &&
+    systemctl show --property NeedDaemonReload k3s | grep --quiet =no'
+check "and k3s was not restarted" test "$(on_host systemctl show --property MainPID --value k3s)" = "$k3s_pid"
 check "it leaves no other jump and no chain of an interface no longer listed" \
     test "$(mangle iptables | grep -c -e gone0 -e comment)" = 0
 wait "$session" || true
