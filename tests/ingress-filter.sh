@@ -42,8 +42,8 @@ RUN printf '%s\n' 'import socket, sys' \
 CMD ["/sbin/init"]
 CONTAINERFILE
 
-podman network create --ipv6 "$name-public" > /dev/null
-podman network create --ipv6 "$name-tailnet" > /dev/null
+podman network create --ipv6 --disable-dns "$name-public" > /dev/null
+podman network create --ipv6 --disable-dns "$name-tailnet" > /dev/null
 podman run --detach --name "$host" --systemd always --cap-add NET_ADMIN,NET_RAW \
     --network "$name-public:interface_name=eth0" --network "$name-tailnet:interface_name=tailscale0" \
     localhost/ingress-filter-test > /dev/null
