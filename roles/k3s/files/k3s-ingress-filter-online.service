@@ -1,0 +1,15 @@
+[Unit]
+Description=Filter new connections from outside by the interface the default route is on
+Wants=network-online.target
+After=network-online.target k3s-ingress-filter.service
+# Until this has run, containers may not open connections either
+Before=docker.service k3s.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/k3s-ingress-filter --boot
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

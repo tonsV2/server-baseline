@@ -1,24 +1,35 @@
 {% macro chain_of(interface) %}{{ 'PUBLIC-INGRESS' if interface.public | default(false) else 'INGRESS-' ~ interface.name }}{% endmacro %}
-{% macro ingress_chains(family, ssh_only=false) %}
+{# bare rules need no match but the protocols' own, for a kernel that refuses conntrack or addrtype #}
+{% macro established(chain, bare) %}
+{% if bare %}
+-A {{ chain }} -p tcp -m tcp ! --syn -j RETURN
+{% else %}
+-A {{ chain }} -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+{% endif %}
+{% endmacro %}
+{% macro ingress_chains(family, ssh_only=false, bare=false) %}
 *mangle
 {% for interface in k3s_filtered_interfaces %}
 {% set chain = chain_of(interface) %}
+{% set local_only = '-A ' ~ chain ~ ' -m addrtype ! --dst-type LOCAL -j DROP\n' if not bare else '' %}
 :{{ chain }} - [0:0]
--A {{ chain }} -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+{{ established(chain, bare) -}}
 {% if interface.public | default(false) and family == 'ipv4' %}
 -A {{ chain }} -p udp -m udp --sport 67 --dport 68 -j RETURN
--A {{ chain }} -m addrtype ! --dst-type LOCAL -j DROP
+{{ local_only -}}
 -A {{ chain }} -p icmp -j RETURN
 {% elif interface.public | default(false) %}
 -A {{ chain }} -p ipv6-icmp -j RETURN
 -A {{ chain }} -p udp -m udp --sport 547 --dport 546 -j RETURN
--A {{ chain }} -m addrtype ! --dst-type LOCAL -j DROP
+{{ local_only -}}
 {% else %}
-{% if family == 'ipv6' %}
+{% if family == 'ipv6' and bare %}
+-A {{ chain }} -p ipv6-icmp -j RETURN
+{% elif family == 'ipv6' %}
 -A {{ chain }} -p ipv6-icmp -m icmp6 --icmpv6-type 135 -j RETURN
 -A {{ chain }} -p ipv6-icmp -m icmp6 --icmpv6-type 136 -j RETURN
 {% endif %}
--A {{ chain }} -m addrtype ! --dst-type LOCAL -j DROP
+{{ local_only -}}
 {% endif %}
 {% for port in interface.tcp_ports | default([]) if not ssh_only or port | int == k3s_ssh_port | int %}
 -A {{ chain }} -p tcp -m tcp --dport {{ port }} -j RETURN
@@ -32,4 +43,17 @@
 -I PREROUTING -i {{ interface.name }} -j {{ chain_of(interface) }}
 {% endfor %}
 COMMIT
+{% endmacro %}
+{% macro unlisted_chain(family, bare=false) %}
+:UNLISTED-INGRESS - [0:0]
+{{ established('UNLISTED-INGRESS', bare) -}}
+{% if family == 'ipv4' %}
+-A UNLISTED-INGRESS -p udp -m udp --sport 67 --dport 68 -j RETURN
+-A UNLISTED-INGRESS -p icmp -j RETURN
+{% else %}
+-A UNLISTED-INGRESS -p udp -m udp --sport 547 --dport 546 -j RETURN
+-A UNLISTED-INGRESS -p ipv6-icmp -j RETURN
+{% endif %}
+-A UNLISTED-INGRESS -p tcp -m tcp --dport {{ k3s_ssh_port }} -j RETURN
+-A UNLISTED-INGRESS -j DROP
 {% endmacro %}

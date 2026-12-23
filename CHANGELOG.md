@@ -22,7 +22,8 @@ patches without rereading their group_vars.
 
 - `k3s-ingress-filter.service` applies the filter at boot before the network is up, whatever
   `netfilter-persistent` restored. When its rules cannot be applied it lets in nothing but ssh, and k3s
-  does not start until they can.
+  does not start until they can. The same goes for an interface other than the public one that holds
+  the default route, which `k3s-ingress-filter-online.service` checks once the network is up.
 
 ## 1.0.1-k3s.2
 

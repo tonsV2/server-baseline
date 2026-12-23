@@ -215,14 +215,22 @@ A subnet router or exit node cannot be filtered this way, since what it forwards
 
 `k3s-ingress-filter.service` applies the filter at boot, after `netfilter-persistent` and before the
 network is up. If the rules in `/etc/iptables/public-ingress.rules.*` cannot be applied, it lets in ssh
-on the interfaces that list its port and nothing else, the unit is failed, and k3s does not start.
+on the interfaces that list its port and nothing else, the unit is failed, and k3s does not start. When
+the kernel refuses the usual matches too, the rules left also drop replies to the host's own UDP, DNS
+among them.
+
+Interfaces are filtered by name, so the filter also looks at which one holds the default route. Until
+there is one, every interface not listed lets in ssh only, and `k3s-ingress-filter-online.service` looks
+again once the network is up. If the route is then on another interface than the public one, as after
+a rename, that interface lets in ssh only, the unit is failed, and k3s does not start until
+`k3s_filtered_interfaces` names it and the role has run.
 
 The role refuses to run when the port this play is connected to is not listed for the interface it is
 connected through, or for every interface when it cannot tell. If ssh is lost all the same, sign in on
 the provider's console, open the filter and correct the list before the next run:
 
 ```bash
-sudo systemctl disable k3s-ingress-filter.service   # or the next boot closes it again
+sudo systemctl disable k3s-ingress-filter.service k3s-ingress-filter-online.service   # or the next boot closes it again
 sudo iptables --table mangle --flush PREROUTING     # and ip6tables
 sudo netfilter-persistent save
 ```

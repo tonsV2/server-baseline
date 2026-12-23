@@ -1,29 +1,46 @@
-{% from 'ingress-chains.j2' import ingress_chains with context %}
+{% from 'ingress-chains.j2' import ingress_chains, unlisted_chain with context %}
 #!/bin/bash
 # Applies /etc/iptables/public-ingress.rules.* and prints "changed" when that changed the filter. Each
 # address family is one commit, which either replaces the chains and their jumps or leaves both as
 # they were.
 #
-# With --boot, a family whose rules cannot be applied gets the ones below instead, which let in
-# nothing but ssh.
+# The jumps go by interface name, so they filter nothing once the public interface has another. An
+# interface other than the public one that holds a default route is therefore let in to ssh only, and
+# the script fails.
+#
+# With --boot, every interface not listed is let in to ssh only while there is no default route to
+# tell the public one by, and a family whose rules cannot be applied gets the embedded ones, which let
+# in ssh only as well: first those with the usual matches, then those without.
 #
 # Usage: k3s-ingress-filter [--boot]
 set -uo pipefail
 
-managed='(PUBLIC-INGRESS|INGRESS-[^ ]+)'
+managed='(PUBLIC-INGRESS|UNLISTED-INGRESS|INGRESS-[^ ]+)'
 
-ssh_only() {
-    case $1 in
-    iptables)
+embedded() {
+    case $* in
+{% for family in k3s_ip_families %}
+    '{{ family.command }} ssh-only')
         cat <<'RULES'
-{{ ingress_chains('ipv4', ssh_only=true) -}}
+{{ ingress_chains(family.version, ssh_only=true) -}}
 RULES
         ;;
-    ip6tables)
+    '{{ family.command }} ssh-only bare')
         cat <<'RULES'
-{{ ingress_chains('ipv6', ssh_only=true) -}}
+{{ ingress_chains(family.version, ssh_only=true, bare=true) -}}
 RULES
         ;;
+    '{{ family.command }} unlisted')
+        cat <<'RULES'
+{{ unlisted_chain(family.version) -}}
+RULES
+        ;;
+    '{{ family.command }} unlisted bare')
+        cat <<'RULES'
+{{ unlisted_chain(family.version, bare=true) -}}
+RULES
+        ;;
+{% endfor %}
     esac
 }
 
@@ -31,7 +48,19 @@ show() {
     "$1" --wait 10 --table mangle --list-rules
 }
 
-apply() {
+default_route_devices() {
+    { ip -4 -oneline route show default; ip -6 -oneline route show default; } |
+        grep '^default' | grep --only-matching --perl-regexp ' dev \K[^ ]+' | sort --unique
+}
+
+# The jumps of what is not listed, below those of what is
+unlisted() { # <command> [bare]
+    [ -n "${unlisted_jumps[*]}" ] || return 0
+    embedded "$1" unlisted "${@:2}"
+    printf -- '-I PREROUTING %s -j UNLISTED-INGRESS\n' "${unlisted_jumps[@]}"
+}
+
+apply() { # <command> <rules> [bare]
     local command=$1 rules=$2 before after chain
     # The jumps in place are deleted in the same commit, so rules without any would open the host
     if ! grep --quiet '^-I PREROUTING ' <<< "$rules"; then
@@ -39,10 +68,14 @@ apply() {
         return 1
     fi
     before=$(show "$command") || return 1
+    rules=$(
+        unlisted "$command" "${@:3}"
+        sed '0,/^\*mangle$/d' <<< "$rules"
+    )
     {
         echo '*mangle'
         sed --quiet --regexp-extended "s/^-A (PREROUTING .*-j $managed)\$/-D \1/p" <<< "$before"
-        sed '0,/^\*mangle$/d' <<< "$rules"
+        echo "$rules"
     } | "$command-restore" --wait 10 --noflush || return 1
 
     while read -r chain; do
@@ -60,13 +93,31 @@ exec 9> /run/k3s-ingress-filter.lock
 flock --wait 10 9 || exit 1
 
 status=0
+public={{ k3s_filtered_interfaces | selectattr('public', 'defined') | selectattr('public') | map(attribute='name') | first }}
+unlisted_jumps=()
+mapfile -t devices < <(default_route_devices)
+if [ -z "${devices[*]}" ]; then
+    if [ "${1:-}" != --boot ]; then
+        echo 'there is no default route to tell the public interface by' >&2
+        exit 1
+    fi
+    unlisted_jumps=('! -i lo')
+fi
+for device in "${devices[@]}"; do
+    [ "$device" != "$public" ] || continue
+    echo "$device holds a default route and is not the public interface, $public: letting in nothing but ssh" >&2
+    unlisted_jumps+=("-i $device")
+    status=1
+done
+
 for family in {{ k3s_ip_families | map(attribute='command') | zip(k3s_ip_families | map(attribute='file')) | map('join', ':') | join(' ') }}; do
     command=${family%%:*}
     apply "$command" "$(cat "/etc/iptables/public-ingress.${family#*:}")" && continue
     status=1
     if [ "${1:-}" = --boot ]; then
         echo "$command: letting in nothing but ssh" >&2
-        apply "$command" "$(ssh_only "$command")"
+        apply "$command" "$(embedded "$command" ssh-only)" ||
+            apply "$command" "$(embedded "$command" ssh-only bare)" bare
     fi
 done
 exit "$status"

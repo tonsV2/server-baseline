@@ -28,7 +28,8 @@ play before the `Restart docker` handler it triggers can run.
 `ingress-filter.sh` applies the `k3s` role's interface filter, without k3s, to a container that boots
 systemd, over ssh from a second container on two networks, one of them named `tailscale0` on the host.
 It tries the ports from there over IPv4 and IPv6 after the apply and after reboots with the saved rules
-missing or foreign and with the filter's own files lost, and checks that ssh answers in every case.
+missing or foreign, with the filter's own files lost, with the public interface renamed and with a
+`iptables-restore` that refuses the usual matches, and checks that ssh answers in every case.
 
 Nothing else is applied. Verifying the roles against a real host means provisioning a clean Ubuntu
 24.04 VM and running `playbooks/baseline.yml` at it; there is no VM in CI.

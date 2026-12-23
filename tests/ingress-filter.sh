@@ -39,11 +39,28 @@ RUN printf '%s\n' 'import socket, sys' \
     && printf '%s\n' '[Service]' 'ExecStart=/usr/bin/python3 /usr/local/bin/hello.py %i' \
         '[Install]' 'WantedBy=multi-user.target' > /etc/systemd/system/server@.service \
     && systemctl enable k3s server@443 server@8080 ssh netfilter-persistent
+# Podman has the network up before systemd starts. These take it down before the filter's unit and bring
+# it back after, as a host's own network comes up, with the interface named what /etc/public-name says.
+RUN printf '%s\n' '#!/bin/bash' 'set -e' \
+        'for f in 4 6; do' \
+        '  ip -$f -o address show dev eth0 scope global | sed -E "s/.* inet6? ([^ ]+) .*/address replace \1 dev PUBLIC/"' \
+        '  ip -$f -o route show default | sed -E "s/.* via ([^ ]+) .*/route replace default via \1 dev PUBLIC/"' \
+        'done | sed "s/PUBLIC/$(cat /etc/public-name)/" > /run/network' \
+        'ip link set eth0 down; ip address flush dev eth0; ip link set eth0 name "$(cat /etc/public-name)"' > /usr/local/bin/network-down \
+    && printf '%s\n' '#!/bin/bash' 'iptables --table mangle --list-rules > /run/before-network' \
+        'ip link set "$(cat /etc/public-name)" up; ip -batch /run/network' > /usr/local/bin/network-up \
+    && chmod 755 /usr/local/bin/network-* \
+    && printf '%s\n' '[Unit]' 'DefaultDependencies=no' 'ConditionPathExists=/etc/public-name' 'Before=k3s-ingress-filter.service' \
+        '[Service]' 'Type=oneshot' 'ExecStart=/usr/local/bin/network-down' '[Install]' 'WantedBy=multi-user.target' > /etc/systemd/system/network-down.service \
+    && printf '%s\n' '[Unit]' 'DefaultDependencies=no' 'ConditionPathExists=/etc/public-name' \
+        'After=network-down.service k3s-ingress-filter.service network-pre.target' 'Before=network-online.target' \
+        '[Service]' 'Type=oneshot' 'ExecStart=/usr/local/bin/network-up' '[Install]' 'WantedBy=multi-user.target' > /etc/systemd/system/network-up.service \
+    && systemctl enable network-down network-up
 CMD ["/sbin/init"]
 CONTAINERFILE
 
 podman network create --ipv6 --disable-dns "$name-public" > /dev/null
-podman network create --ipv6 --disable-dns "$name-tailnet" > /dev/null
+podman network create --ipv6 --disable-dns --opt no_default_route=true "$name-tailnet" > /dev/null
 podman run --detach --name "$host" --systemd always --cap-add NET_ADMIN,NET_RAW \
     --network "$name-public:interface_name=eth0" --network "$name-tailnet:interface_name=tailscale0" \
     localhost/ingress-filter-test > /dev/null
@@ -236,6 +253,40 @@ check "a run puts it right" apply tailnet
 on_host systemctl reset-failed k3s-ingress-filter
 reboot 22 443 6443
 filtered "put right"
+
+# A restore that knows only the protocols' own matches, ahead of the real one on every unit's PATH
+for command in iptables ip6tables; do
+    on_host bash -c "printf '%s\n' '#!/bin/bash' 'rules=\$(cat)' '! grep -qE \"addrtype|conntrack|icmp6\" <<< \"\$rules\" || exit 2' \
+        'exec /usr/sbin/$command-restore \"\$@\" <<< \"\$rules\"' > /usr/local/sbin/$command-restore; chmod 755 /usr/local/sbin/$command-restore"
+done
+reboot 22 443 8080
+ssh_only "rebooted with matches refused"
+check "rebooted with matches refused: the public interface drops 8080" silent public 8080
+check "rebooted with matches refused: the tailnet drops 443" silent tailnet 443
+on_host rm /usr/local/sbin/iptables-restore /usr/local/sbin/ip6tables-restore
+
+echo eth0 | on_host tee /etc/public-name > /dev/null
+reboot 22 443 6443
+filtered "rebooted with the network coming up late"
+check "until there is a default route every other interface lets in ssh only" \
+    on_host grep --quiet -- '-A PREROUTING ! -i lo -j UNLISTED-INGRESS' /run/before-network
+check "and no longer once there is" fails on_host bash -c 'iptables --table mangle --list-rules | grep UNLISTED'
+
+echo wan0 | on_host tee /etc/public-name > /dev/null
+reboot 22 443 8080
+check "rebooted with the public interface renamed: ssh answers" answers public 22
+check "rebooted with the public interface renamed: ssh answers on the tailnet" answers tailnet 22
+check "rebooted with the public interface renamed: 443 is dropped" silent public 443
+check "rebooted with the public interface renamed: 8080 is dropped" silent public 8080
+check "rebooted with the public interface renamed: the unit reports it" on_host systemctl is-failed --quiet k3s-ingress-filter-online
+check "rebooted with the public interface renamed: k3s does not start" silent_locally 6443
+check "a run that names another public interface is refused" fails apply public
+check "and says why" grep --quiet 'The default route is on wan0' <(tr --squeeze-repeats '\n ' ' ' < "$log")
+on_host rm /etc/public-name
+# Podman takes the network down by the name it gave
+on_host bash -c 'ip link set wan0 down; ip link set wan0 name eth0'
+reboot 22 443 6443
+filtered "named as before"
 
 podman network disconnect "$name-tailnet" "$host"
 reboot 22 443 6443
