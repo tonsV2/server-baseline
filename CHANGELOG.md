@@ -6,6 +6,14 @@ The collection follows [semantic versioning](https://semver.org). A breaking cha
 variables or to what it does to a host is a major version, so consumers pinning `v1.x` can take
 patches without rereading their group_vars.
 
+## 1.0.1-k3s.3
+
+### Fixed
+
+- `k3s` makes traefik's Service a `ClusterIP` as intended. The chart k3s ships reads the type from
+  `service.spec.type`, so `service.type` was ignored and the Service stayed a `LoadBalancer` with a
+  node port. The role now waits for the type and fails when the chart does not take it.
+
 ## 1.0.1-k3s.2
 
 ### Added

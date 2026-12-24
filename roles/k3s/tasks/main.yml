@@ -212,6 +212,21 @@
   # Under --check nothing above was installed or started.
   when: not ansible_check_mode
 
+# k3s hands the config to traefik's chart on its own time, and the chart ignores a value it does not
+# know, which would leave the Service a load balancer with a node port on every address.
+- name: Wait for traefik's Service to have no node port
+  ansible.builtin.command: >-
+    k3s kubectl --namespace kube-system wait service/traefik
+    --for jsonpath={.spec.type}=ClusterIP --timeout 10s
+  register: k3s_traefik_service
+  until: k3s_traefik_service.rc == 0
+  retries: 30
+  delay: 10
+  changed_when: false
+  when:
+    - "'traefik' not in k3s_disable"
+    - not ansible_check_mode
+
 # Applied and deleted here rather than through the manifests directory, which keeps its own record
 # of what it applied and so neither removes the objects when the file goes nor applies the same file
 # again after they were deleted. Runs on every run, so a failed run is put right by the next. The

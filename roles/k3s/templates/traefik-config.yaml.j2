@@ -6,7 +6,8 @@ metadata:
 spec:
   valuesContent: |-
     service:
-      type: ClusterIP
+      spec:
+        type: ClusterIP
     # One node and a host port: the new pod cannot start while the old one holds the port, so the old
     # one goes first.
     updateStrategy:
