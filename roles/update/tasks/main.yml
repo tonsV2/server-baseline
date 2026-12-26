@@ -1,0 +1,14 @@
+- name: Upgrade every package
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: dist
+  register: update_upgrade
+
+- name: Report the result
+  ansible.builtin.import_tasks: report.yml
+
+- name: Reboot if required
+  ansible.builtin.reboot:
+  when:
+    - update_reboot | bool
+    - update_reboot_required.stat.exists

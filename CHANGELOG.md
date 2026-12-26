@@ -6,6 +6,28 @@ The collection follows [semantic versioning](https://semver.org). A breaking cha
 variables or to what it does to a host is a major version, so consumers pinning `v1.x` can take
 patches without rereading their group_vars.
 
+## 1.0.1-k3s.4
+
+### Changed
+
+- `harden`, and with it `sre.server.baseline`, no longer upgrades the system. It ran a dist-upgrade
+  first, so a provision that only closed a port also installed every waiting update. Run
+  `sre.server.update` for that, also once on a fresh host. `harden` still refreshes the apt cache
+  when it is more than an hour old.
+
+### Added
+
+- `sre.server.update`, which upgrades every package, lists what changed, and says whether a reboot is
+  required and for which packages. It reboots, and waits for the host, only with `update_reboot`. It
+  is not part of `sre.server.baseline`.
+- `playbooks/update.yml`, runnable as `ansible-playbook sre.server.update`, one host at a time.
+
+### Fixed
+
+- `harden` turns on `APT::Periodic::Update-Package-Lists` as well as `APT::Periodic::Unattended-Upgrade`.
+  It set only the second, and left the package lists unattended-upgrades works from to whatever the
+  file already said. It now writes `20auto-upgrades` whole, and installs `unattended-upgrades` itself.
+
 ## 1.0.1-k3s.3
 
 ### Fixed

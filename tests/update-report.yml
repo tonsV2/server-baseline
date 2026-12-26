@@ -1,0 +1,88 @@
+# Runs the update role's report against apt output and reboot-required files made up here. Runs on the
+# controller, needs no root, and never upgrades or reboots anything: those tasks are not in report.yml.
+- name: The update report says what changed and whether to reboot
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    update_reboot_required_file: "{{ update_report_test_dir.path }}/reboot-required"
+
+  tasks:
+    - name: Create a scratch directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: update_report_test_dir
+
+    - name: Run the cases
+      block:
+        - name: Report an upgrade that requires no reboot
+          ansible.builtin.include_role:
+            name: sre.server.update
+            tasks_from: report
+          vars:
+            update_upgrade:
+              stdout: |
+                The following packages will be upgraded:
+                  openssh-server
+                Preparing to unpack .../openssh-server_2_amd64.deb ...
+                Unpacking openssh-server (2) over (1) ...
+                Removing old-library (1) ...
+                Setting up openssh-server (2) ...
+
+        - name: Only the packages are listed
+          ansible.builtin.assert:
+            that:
+              - "update_reported.msg.packages == ['Unpacking openssh-server (2) over (1) ...', 'Removing old-library (1) ...']"
+              - not update_reported.msg.reboot_required
+              - update_reported.msg.reboot_required_by == []
+
+        - name: Require a reboot without naming a package
+          ansible.builtin.copy:
+            dest: "{{ update_reboot_required_file }}"
+            content: "*** System restart required ***\n"
+            mode: '0644'
+
+        - name: Report a run with nothing to upgrade
+          ansible.builtin.include_role:
+            name: sre.server.update
+            tasks_from: report
+          vars:
+            update_upgrade:
+              stdout: "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n"
+
+        - name: The reboot is reported all the same
+          ansible.builtin.assert:
+            that:
+              - update_reported.msg.packages == []
+              - update_reported.msg.reboot_required
+              - update_reported.msg.reboot_required_by == []
+
+        - name: Name the packages, one of them twice
+          ansible.builtin.copy:
+            dest: "{{ update_reboot_required_file }}.pkgs"
+            content: "linux-image-2-generic\nlinux-base\nlinux-base\n"
+            mode: '0644'
+
+        - name: Report a simulated upgrade
+          ansible.builtin.include_role:
+            name: sre.server.update
+            tasks_from: report
+          vars:
+            update_upgrade:
+              stdout: |
+                Inst openssh-server [1] (2 Ubuntu:24.04/noble-updates [amd64])
+                Conf openssh-server (2 Ubuntu:24.04/noble-updates [amd64])
+
+        - name: The simulated upgrade is listed and each package named once
+          ansible.builtin.assert:
+            that:
+              - "update_reported.msg.packages == ['Inst openssh-server [1] (2 Ubuntu:24.04/noble-updates [amd64])']"
+              - update_reported.msg.reboot_required
+              - update_reported.msg.reboot_required_by == ['linux-base', 'linux-image-2-generic']
+
+      always:
+        - name: Remove the scratch directory
+          ansible.builtin.file:
+            path: "{{ update_report_test_dir.path }}"
+            state: absent

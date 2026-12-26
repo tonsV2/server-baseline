@@ -29,3 +29,10 @@
 
   roles:
     - sre.server.k3s
+
+- name: Update on its own
+  hosts: all
+  become: true
+
+  roles:
+    - sre.server.update

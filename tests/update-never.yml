@@ -1,0 +1,10 @@
+# The README's alternative to a separate playbook: the update role beside the others, behind the never
+# tag. run.sh lists its tasks with and without the update tag; it is never applied.
+- name: Provision, and update only when asked
+  hosts: all
+  become: true
+
+  roles:
+    - sre.server.baseline
+    - role: sre.server.update
+      tags: [ update, never ]

@@ -28,6 +28,7 @@ namespace, and the same applies.
 | `sre.server.harden` | SSH, kernel, AppArmor, fail2ban and Docker daemon hardening, including user namespace remapping |
 | `sre.server.baseline` | All three of the above, in that order. No tasks of its own |
 | `sre.server.k3s` | A single node k3s server beside Docker, run after the baseline. Not part of `baseline` |
+| `sre.server.update` | Upgrades every package and reports whether a reboot is required. Not part of `baseline`, see [Updating the system](#updating-the-system) |
 
 The order matters: `bootstrap` installs the Docker Engine, `firewall` locks down the `DOCKER-USER`
 chain that installing it creates, and `harden` reconfigures the daemon and the host around both.
@@ -86,6 +87,52 @@ installation can say so:
 Both `bootstrap` and `harden` default `docker_user` to the inventory `ansible_user`, so they agree
 whether they run together or separately.
 
+### Updating the system
+
+The baseline never upgrades packages, so changing a setting changes nothing else. It leaves Ubuntu's
+unattended security updates on; everything else waits for `sre.server.update`, which has to be asked
+for. The collection ships a playbook for it, which takes one host at a time:
+
+```bash
+ansible-playbook --inventory inventory.ini sre.server.update --check    # what would be installed
+ansible-playbook --inventory inventory.ini sre.server.update
+ansible-playbook --inventory inventory.ini sre.server.update --extra-vars update_reboot=true
+```
+
+It lists what was upgraded, and whether a reboot is required and for which packages. It reboots only
+with `update_reboot`, only when a reboot is required, and then waits for the host to come back. An
+upgrade can restart services by itself, Docker and its containers included. Run it on a fresh host
+too, since images lag behind.
+
+A project that wants more around the update, such as draining the host first, writes a play of its
+own and keeps it in a separate playbook:
+
+```yaml
+# update.yml
+- name: Update the system
+  hosts: all
+  become: true
+  serial: 1
+
+  roles:
+    - sre.server.update
+```
+
+This is the recommended way: no run of the provisioning playbook can reach the update, whatever tags
+it is given. The alternative keeps the role in that playbook under Ansible's `never` tag, and runs
+with `--tags update`:
+
+```yaml
+  roles:
+    - sre.server.baseline
+    - role: sre.server.update
+      tags: [ update, never ]
+```
+
+That holds only as long as nobody uses the `update` tag for anything else, since asking for it
+overrides `never`. Do not list the role without tags beside the baseline: every provision would
+upgrade again.
+
 ### Without installing the collection
 
 `galaxy.yml` and `roles/` both sit at the repository root, so a pinned checkout on `roles_path`
@@ -113,6 +160,7 @@ Every variable has a default. Override in `group_vars/all.yml`.
 | `allowed_ssh_users` | `[ ubuntu ]` | harden | SSH `AllowUsers`. `docker_user` is appended automatically |
 | `firewall_allowed_ports` | `[ 22, 80, 443 ]` | firewall | Host facing TCP ports |
 | `firewall_allowed_udp_ports` | `[ 51820 ]` | firewall | Host facing UDP ports. 51820 is WireGuard |
+| `update_reboot` | `false` | update | Reboot the host after the upgrade when one is required, and wait for it |
 | `k3s_version` | see defaults | k3s | k3s release to install, checked against the release's checksums |
 | `k3s_cluster_cidr`, `k3s_service_cidr` | `10.42.0.0/16`, `10.43.0.0/16` | k3s | Pod and Service ranges |
 | `k3s_disable` | `[ servicelb ]` | k3s | Packaged components not to deploy. Add `traefik` while something else holds 443 |
@@ -197,8 +245,9 @@ What it does about the baseline, which was written for Docker alone:
 ## Development
 
 `tests/run.sh` builds the collection, installs it into a temporary directory, syntax-checks the
-playbooks against the installed copy, and runs the one behaviour test there is, for how `harden`
-writes `daemon.json`. See [tests/README.md](tests/README.md) for what that does and does not prove. Lint with the same hooks CI runs:
+playbooks against the installed copy, and runs the two behaviour tests there are, for how `harden`
+writes `daemon.json` and what `update` reports. See [tests/README.md](tests/README.md) for what that
+does and does not prove. Lint with the same hooks CI runs:
 
 ```bash
 pre-commit run --all-files
@@ -211,5 +260,5 @@ pre-commit run --all-files
 - `var-naming[no-role-prefix]` is skipped in `.ansible-lint`. `docker_user`, `deploy_dir` and
   `allowed_ssh_users` are the interface consumers configure, so they keep their names; variables
   registered inside the roles do carry a role prefix.
-- Nothing applies the roles to a real host in CI. Apart from the `daemon.json` test, `tests/run.sh`
-  stops at a syntax check, so verifying a change against a clean Ubuntu 24.04 VM is still manual.
+- Nothing applies the roles to a real host in CI. Apart from the two behaviour tests,
+  `tests/run.sh` stops at a syntax check, so verifying a change against a clean Ubuntu 24.04 VM is still manual.
