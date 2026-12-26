@@ -89,12 +89,12 @@ whether they run together or separately.
 
 ### Updating the system
 
-The baseline never upgrades packages, so changing a setting changes nothing else. It leaves Ubuntu's
+The baseline never upgrades packages, so changing a setting changes nothing else. It turns Ubuntu's
 unattended security updates on; everything else waits for `sre.server.update`, which has to be asked
 for. The collection ships a playbook for it, which takes one host at a time:
 
 ```bash
-ansible-playbook --inventory inventory.ini sre.server.update --check    # what would be installed
+ansible-playbook --inventory inventory.ini sre.server.update --check    # what the host's last refresh of its package lists knows of
 ansible-playbook --inventory inventory.ini sre.server.update
 ansible-playbook --inventory inventory.ini sre.server.update --extra-vars update_reboot=true
 ```

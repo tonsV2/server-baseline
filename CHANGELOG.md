@@ -12,8 +12,10 @@ patches without rereading their group_vars.
 
 - `harden`, and with it `sre.server.baseline`, no longer upgrades the system. It ran a dist-upgrade
   first, so a provision that only closed a port also installed every waiting update. Run
-  `sre.server.update` for that, also once on a fresh host. `harden` still refreshes the apt cache
-  when it is more than an hour old.
+  `sre.server.update` for that, also once on a fresh host. `harden` still refreshes the apt cache.
+- `harden` writes `20auto-upgrades` whole. On a host whose file had `Update-Package-Lists` or
+  `Unattended-Upgrade` at `"0"`, security updates start installing by themselves, and any other line
+  in the file is dropped. `apt-config dump | grep Periodic` shows what a host has now.
 
 ### Added
 
@@ -26,7 +28,7 @@ patches without rereading their group_vars.
 
 - `harden` turns on `APT::Periodic::Update-Package-Lists` as well as `APT::Periodic::Unattended-Upgrade`.
   It set only the second, and left the package lists unattended-upgrades works from to whatever the
-  file already said. It now writes `20auto-upgrades` whole, and installs `unattended-upgrades` itself.
+  file already said. It also installs `unattended-upgrades` itself.
 
 ## 1.0.1-k3s.3
 
