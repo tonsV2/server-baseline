@@ -18,7 +18,7 @@
   vars:
     update_report:
       # dpkg's own lines, or under --check the ones apt simulates (Inst, Remv).
-      packages: "{{ update_upgrade.stdout | regex_findall('(?m)^(?:Unpacking|Removing|Inst|Remv) .+$') }}"
+      packages: "{{ update_upgrade.stdout | regex_findall('(?m)^(?:Unpacking|Removing|Inst|Remv) [^\\r\\n]+') }}"
       reboot_required: "{{ update_reboot_required.stat.exists }}"
       reboot_required_by: "{{ update_reboot_packages.content | default('') | b64decode | split | unique | sort }}"
   register: update_reported
