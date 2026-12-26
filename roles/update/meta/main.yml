@@ -1,0 +1,15 @@
+galaxy_info:
+  author: tonsV2
+  description: Upgrades every package and reports whether a reboot is required.
+  license: Apache-2.0
+  min_ansible_version: '2.15'
+  platforms:
+    - name: Ubuntu
+      versions:
+        - noble
+        - resolute
+  galaxy_tags:
+    - ubuntu
+    - update
+
+dependencies: [ ]

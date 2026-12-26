@@ -1,0 +1,12 @@
+# Installs every waiting update. Kept apart from the baseline, so it runs only when asked for by name:
+#
+#   ansible-playbook --inventory inventory.ini sre.server.update
+#
+# One host at a time, so a bad update or a host that does not come back stops the run there.
+- name: Update the system
+  hosts: all
+  become: true
+  serial: 1
+
+  roles:
+    - sre.server.update

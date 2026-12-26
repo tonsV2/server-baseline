@@ -1,0 +1,24 @@
+# In a task file of its own so tests/update-report.yml can run it against recorded output.
+
+- name: Check whether a reboot is required
+  ansible.builtin.stat:
+    path: "{{ update_reboot_required_file }}"
+  register: update_reboot_required
+
+# Absent when no reboot is required, and also when what requires it did not name itself.
+- name: Read which packages require it
+  ansible.builtin.slurp:
+    src: "{{ update_reboot_required_file }}.pkgs"
+  register: update_reboot_packages
+  failed_when: false
+
+- name: Report what was upgraded and whether a reboot is required
+  ansible.builtin.debug:
+    msg: "{{ update_report }}"
+  vars:
+    update_report:
+      # dpkg's own lines, or under --check the ones apt simulates (Inst, Remv).
+      packages: "{{ update_upgrade.stdout | regex_findall('(?m)^(?:Unpacking|Removing|Inst|Remv) [^\\r\\n]+') }}"
+      reboot_required: "{{ update_reboot_required.stat.exists }}"
+      reboot_required_by: "{{ update_reboot_packages.content | default('') | b64decode | split | unique | sort }}"
+  register: update_reported

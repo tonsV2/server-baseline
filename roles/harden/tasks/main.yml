@@ -1,24 +1,31 @@
 # Adapted from https://github.com/dhis2-sre/microk8s-playbook/blob/master/playbooks/harden.yaml
 # Modified for a Docker host
 
-- name: Update and upgrade apt packages
+- name: Update apt cache
   ansible.builtin.apt:
     update_cache: true
-    upgrade: dist
 
+- name: Install unattended-upgrades
+  ansible.builtin.apt:
+    name: unattended-upgrades
+    state: present
+
+# Both are needed: without fresh package lists unattended-upgrades finds nothing to install.
 - name: Enable unattended-upgrades
-  ansible.builtin.lineinfile:
-    path: /etc/apt/apt.conf.d/20auto-upgrades
-    regexp: '^\s*\"(APT::Periodic::Unattended-Upgrade)\".*;'
-    line: '"APT::Periodic::Unattended-Upgrade" "1";'
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    mode: '0644'
 
-# The upgrade above can pull in a new openssh-server, whose postinst stops ssh.service. Ubuntu 24.04
-# activates sshd from ssh.socket, so nothing starts the service again until the next new connection,
-# and systemd removes the unit's RuntimeDirectory, /run/sshd, when it stops. The `sshd -t` validation
-# below needs that directory, and this play reuses its existing connection rather than opening a new
-# one, so on any host with an openssh update pending the SSH tasks would fail with "Missing privilege
-# separation directory". Starting the service recreates the directory and gives the reload handler a
-# live unit to reload.
+# An openssh-server upgrade stops ssh.service in its postinst, and one can land during this play:
+# from sre.server.update ahead of this role, or from unattended-upgrades on a host's first boot.
+# Ubuntu 24.04 activates sshd from ssh.socket, so nothing starts the service again until the next new
+# connection, and systemd removes the unit's RuntimeDirectory, /run/sshd, when it stops. The `sshd -t`
+# validation below needs that directory, and this play reuses its existing connection rather than
+# opening a new one, so the SSH tasks would fail with "Missing privilege separation directory".
+# Starting the service recreates the directory and gives the reload handler a live unit to reload.
 - name: Ensure sshd is running before validating its configuration
   ansible.builtin.service:
     name: ssh

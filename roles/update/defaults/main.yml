@@ -1,0 +1,7 @@
+# Defaults for the update role.
+
+# Reboot the host, and wait for it to come back, when something installed on it requires a reboot.
+update_reboot: false
+
+# Where Ubuntu records that a reboot is required. Only the tests point it elsewhere.
+update_reboot_required_file: /var/run/reboot-required
